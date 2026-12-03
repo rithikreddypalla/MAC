@@ -1,4 +1,4 @@
-output.txt
-mac_tb.vvp
-output_file
-mac.vcd
+# Build and simulation output
+build/
+*.vcd
+*.vvp
