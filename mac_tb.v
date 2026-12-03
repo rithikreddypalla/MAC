@@ -20,14 +20,16 @@ module mac_tb;
     initial clk = 0;
     always #5 clk = ~clk;
 
-    // ── Pipeline depth (count your registers) ─────────────────────────
+    // ── Pipeline depth ────────────────────────────────────────────────
     // Stage 1: input_register
-    // Stage 2: ppg_register
-    // Stage 3: wallace_register_4
-    // Stage 4: wallace_register_3
-    // Stage 5: wallace_register_2
-    // Stage 6: accumulator register (register_32bit_acc)
-    localparam PIPELINE_DEPTH = 7;
+    // Stage 2: ppg_register (Booth multiples)
+    // Stage 3: accumulator register (register_32bit_acc)
+    // The Wallace tree between stage 2 and 3 is purely combinational.
+    //
+    // Inputs are applied just after a clock edge, so the product of an input
+    // shows up in `result` after 3 more edges. The tracking arrays below keep
+    // the last PIPELINE_DEPTH inputs, so their size is the register count + 1.
+    localparam PIPELINE_DEPTH = 4;
 
     // ── Test storage ──────────────────────────────────────────────────
     integer input_file;
@@ -188,10 +190,13 @@ module mac_tb;
         repeat(PIPELINE_DEPTH) @(posedge clk); // let pipeline flush
         #1;
         $display("  result after reset = %0d (expected 0)", $signed(result));
-        if (result === 32'b0)
+        if (result === 32'b0) begin
             $display("  STATUS: PASS ✓");
-        else
+            pass_count = pass_count + 1;
+        end else begin
             $display("  STATUS: FAIL ✗");
+            fail_count = fail_count + 1;
+        end
 
         // ── Summary ───────────────────────────────────────────────────
         $display("\n=============================================");
@@ -199,7 +204,15 @@ module mac_tb;
         $display("  Passed        : %0d", pass_count);
         $display("  Failed        : %0d", fail_count);
         $display("=============================================");
+        if (fail_count == 0) $display("ALL TESTS PASSED");
+        else                 $display("TESTS FAILED");
         $finish;
+    end
+
+    // ── Waveform dump ─────────────────────────────────────────────────
+    initial begin
+        $dumpfile("build/mac.vcd");
+        $dumpvars(0, mac_tb);
     end
 
     // ── Timeout watchdog ──────────────────────────────────────────────
