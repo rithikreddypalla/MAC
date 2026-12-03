@@ -1,105 +1,120 @@
-# MAC - Pipelined Multiply-Accumulate Unit
+# Pipelined Booth-Wallace MAC Unit
 
-A 3-stage pipelined Multiply-Accumulate (MAC) unit implemented in Verilog, featuring Radix-4 Booth Encoding and Carry-Save Addition (CSA) for efficient multiplication and accumulation operations. [1](#1-0) 
+![HDL](https://img.shields.io/badge/HDL-Verilog-blue)
+![Simulator](https://img.shields.io/badge/sim-Icarus%20Verilog-orange)
+![Verification](https://img.shields.io/badge/verified-all%2065536%20input%20pairs-brightgreen)
+
+A 3-stage pipelined multiply-accumulate (MAC) unit in Verilog. It multiplies two signed 8-bit numbers with radix-4 Booth encoding, reduces the partial products with a carry-save (Wallace) tree and adds the product into a 32-bit accumulator, accepting a new operand pair on every clock cycle. It is the compute element of the [4x4 systolic array](https://github.com/rithikreddypalla/systolic-array).
 
 ## Features
 
-- **3-stage pipeline architecture** for high-throughput operation
-- **Radix-4 Booth Encoding** for reduced partial product generation
-- **Carry-Save Addition (CSA)** with combinational Wallace tree reduction
-- **Signed 8-bit inputs** with 32-bit accumulation
-- **Self-checking testbench** with reference model validation
-- **Waveform generation** for GTKWave analysis
-
-## File Structure
-
-```
-.
-├── mac.v              # Top-level module orchestrating data flow
-├── register.v         # Pipeline registers (input, PPG, accumulator)
-├── adder.v            # Arithmetic primitives (adders, PPG, CSA)
-├── sla.v              # Sign-extension and shifting logic
-├── mac_tb.v           # Self-checking testbench
-├── inputs.txt         # Test stimulus data
-└── .gitignore         # Build artifact exclusions
-```
+- Signed 8-bit operands, 32-bit accumulator
+- **Radix-4 Booth encoding** halves the number of partial products, from 8 to 4
+- **Carry-save addition** (two 3:2 compressor levels) reduces four partial products to two without carry propagation
+- **3 pipeline registers** with one new operand pair accepted every cycle
+- Asynchronous active-high reset that clears the pipeline and the accumulator
+- Verified against a software model, including an exhaustive run over every possible input pair
 
 ## Architecture
 
-The MAC unit implements a pipelined multiply-accumulate operation using the following stages:
-
-1. **Input Register** - Captures 8-bit signed inputs
-2. **PPG Register** - Stores pre-computed Booth multiples (a, -a, 2a, -2a)
-3. **Accumulator Register** - Stores running accumulation result
-
-The CSA tree (two CSA stages and final adder) is now purely combinational between the PPG register and the accumulator register. [2](#1-1) 
-
-### Key Components
-
-- **Partial Product Generator (`partial_product_generator`)**: Uses Radix-4 Booth encoding with a 3-bit window to select partial products based on multiplier bits [3](#1-2) 
-- **CSA Reduction (`csa_32bit`)**: Implements 3:2 carry-save addition for efficient partial product summation
-- **Wired Shifter (`wired_shifter`)**: Performs sign-extension and arithmetic shifts (0, 2, 4, 6) using pure routing logic
-- **32-bit Accumulator**: Maintains running sum of products across cycles
-
-## Simulation
-
-### Prerequisites
-- Icarus Verilog (iverilog) for compilation
-- GTKWave for waveform viewing
-
-### Running the Testbench
-
-```bash
-# Compile the design and testbench
-iverilog -o mac_sim mac.v register.v adder.v sla.v mac_tb.v
-
-# Run simulation
-vvp mac_sim
-
-# View waveform (optional)
-gtkwave mac.vcd
+```mermaid
+flowchart LR
+    IN["a, b<br/>8-bit signed"] --> R1(["input<br/>register"])
+    R1 --> BM["Booth multiples<br/>a, -a, 2a, -2a"]
+    BM --> R2(["PPG<br/>register"])
+    R2 --> PPG["Partial product<br/>generator<br/>4 products"]
+    PPG --> CSA1["CSA 3:2"]
+    CSA1 --> CSA2["CSA 3:2"]
+    CSA2 --> ADD["32-bit adder"]
+    ADD --> ACC["accumulate<br/>adder"]
+    ACC --> R3(["accumulator<br/>register"])
+    R3 --> OUT["result<br/>32-bit"]
+    R3 -->|feedback| ACC
 ```
 
-### Test Data
+| Stage | Registered at the end of the stage | Logic after the register |
+|---|---|---|
+| 1 | Operands `a` and `b` | Sign extension, negation and doubling of `a` to form `a`, `-a`, `2a`, `-2a` |
+| 2 | The four Booth multiples and `b` | Partial products, two CSA levels, product adder, accumulate adder |
+| 3 | Accumulator | Drives `result` |
 
-The testbench reads pairs of signed 8-bit integers from `inputs.txt` and validates the pipeline output against a reference model. Note: The testbench currently has `PIPELINE_DEPTH = 7` hardcoded and needs to be updated to 3 to match the current design. [4](#1-3) [5](#1-4) 
+The product of an operand pair is visible in `result` after three clock edges. The accumulator keeps adding, so `result` is the running sum of all products since reset.
 
-## Module Descriptions
+### Radix-4 Booth encoding
 
-### `mac.v`
-Top-level module that instantiates and connects all pipeline stages. It handles Booth term pre-computation (negation and shifting) and wires the combinational CSA tree to the final accumulation loop. [6](#1-5) 
+The multiplier `b` is read in overlapping groups of three bits, which select one of five multiples of `a` for each of the four partial products. Each selected multiple is shifted by 0, 2, 4 or 6 bits using wiring only.
 
-### `register.v`
-Contains pipeline register modules with asynchronous reset. The currently used registers are:
-- `input_register`: 8-bit input capture
-- `ppg_register`: Stores Booth multiples (16-bit)
-- `register_32bit_acc`: 32-bit accumulator
+| Bits (b[2i+1], b[2i], b[2i-1]) | Partial product |
+|---|---|
+| 000, 111 | 0 |
+| 001, 010 | +a |
+| 011 | +2a |
+| 100 | -2a |
+| 101, 110 | -a |
 
-Note: The `wallace_register_*` modules are still defined in this file but are no longer used in the current design. [7](#1-6) 
+### Carry-save reduction
 
-### `adder.v`
-Implements combinational arithmetic building blocks:
-- `full_adder_2bit`: Basic 2-bit full adder cell
-- `full_adder_32bit`: 32-bit ripple-carry adder using generate loops
-- `partial_product_generator`: Radix-4 Booth encoding logic
-- `csa_32bit`: 3:2 carry-save adder for Wallace tree [8](#1-7) 
+Four partial products are compressed to three, then to two, using 3:2 carry-save adders (a bitwise XOR for the sum and a majority function for the carry). A single 32-bit adder then merges the last two terms, so no long carry chain is needed before the reduction is complete.
 
-### `sla.v`
-Implements `wired_shifter` for sign-extension and arithmetic shifting using Verilog concatenation. This module consumes no logic gates as it uses only `assign` statements. [9](#1-8) 
+## Interface
 
-### `mac_tb.v`
-Self-checking testbench that:
-- Generates clock (10ns period)
-- Reads test vectors from `inputs.txt`
-- Maintains a pipeline delay model to track expected outputs
-- Compares DUT output against reference accumulator
-- Reports pass/fail statistics
+| Port | Width | Direction | Description |
+|---|---|---|---|
+| `clk` | 1 | in | Clock |
+| `rst` | 1 | in | Asynchronous reset, clears all registers and the accumulator |
+| `a` | 8 | in | Signed operand |
+| `b` | 8 | in | Signed operand, used as the Booth multiplier |
+| `result` | 32 | out | Running sum of `a * b` since reset |
 
-**Important**: The testbench currently has `PIPELINE_DEPTH = 7` which needs to be updated to `3` to match the current design. [4](#1-3) 
+## Getting started
 
-## Notes
+**Requirements:** Icarus Verilog (tested with version 12) and optionally GTKWave.
 
-This README is based on the current repository structure. The implementation uses standard Verilog-2001 syntax and should be compatible with most Verilog simulators. The pipeline depth is now 3 stages (down from 7), which must be accounted for when interpreting test results or integrating this module into larger systems. The testbench (`mac_tb.v`) still references the old 7-stage pipeline depth and needs to be updated to 3 for correct operation.
+```bash
+git clone https://github.com/rithikreddypalla/MAC.git
+cd MAC
+make test          # directed tests with edge cases, about a second
+make exhaustive    # all 65536 operand pairs, about two minutes
+make wave          # open the waveform from the directed test
+```
 
-Wiki pages you might want to explore:
-- [Repository File Map (rithikreddypalla/MAC)](/wiki/rithikreddypalla/MAC#1.2)
+Expected output of `make test`:
+
+```
+=============================================
+  Total checked : 17
+  Passed        : 17
+  Failed        : 0
+=============================================
+ALL TESTS PASSED
+```
+
+### Verification
+
+| Test | Purpose |
+|---|---|
+| [mac_tb.v](mac_tb.v) | Reads operand pairs from [inputs.txt](inputs.txt), tracks the pipeline latency and compares every cycle with a running software sum. Covers zero, the signed extremes (-128 and 127), sign combinations, back-to-back operands and a mid-stream reset. |
+| [mac_exhaustive_tb.v](mac_exhaustive_tb.v) | Streams all 256 x 256 signed operand pairs on consecutive cycles and checks the accumulator on every cycle, which verifies the multiplier for every input and the pipeline at full throughput. |
+
+## Repository layout
+
+```
+.
+├── mac.v                  Top level, wires the pipeline together
+├── adder.v                Full adder, 16 and 32-bit adders, partial product generator, CSA
+├── register.v             Pipeline registers with asynchronous reset
+├── sla.v                  Wired sign-extension and shift of the Booth multiples
+├── mac_tb.v               Directed self-checking testbench
+├── mac_exhaustive_tb.v    Exhaustive self-checking testbench
+├── inputs.txt             Test vectors for mac_tb.v
+└── Makefile
+```
+
+`register.v` still contains `wallace_register_*` and `accumulator_register` modules from an earlier, deeper pipeline. The current design does not use them.
+
+## Limitations and ideas
+
+- Both the product adder and the accumulate adder are ripple-carry and sit in series in the second stage, so they set the critical path. Replacing them with carry-lookahead or prefix adders, or adding a pipeline register between them, would raise the clock rate.
+- The accumulator is 32 bits wide and wraps on overflow. It can sum about 131,000 worst-case products before overflowing.
+- There is no valid or enable input, so the unit accumulates every cycle. Feed zeros to hold the value, or reset to start a new sum.
+- Operands are signed only.
